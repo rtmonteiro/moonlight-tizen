@@ -1,0 +1,97 @@
+name: Release Android Installer
+
+on:
+  push:
+    tags:
+      - "installer-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Determine version and tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#installer-v}"
+          else
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="installer-v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests and build APK
+        working-directory: android-installer
+        run: gradle --no-daemon test assembleRelease -PversionName="${{ steps.meta.outputs.version }}"
+
+      - name: Prepare release asset
+        run: |
+          cp android-installer/app/build/outputs/apk/release/app-release.apk \
+            "Moonlight-Tizen-Installer-v${{ steps.meta.outputs.version }}.apk"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          ASSET="Moonlight-Tizen-Installer-v${VERSION}.apk"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<'EOF'
+          ## Moonlight Tizen Android Installer
+
+          Sideload **Moonlight Tizen** (`.wgt`) directly onto your Samsung Smart TV (Tizen 5.5+) from your Android phone over Wi-Fi—no PC or Tizen Studio required.
+
+          ### What's Included
+          - **SSDP TV Discovery:** Scans your local Wi-Fi network for Samsung Smart TVs and shows Developer Mode status & configured `Host PC IP`.
+          - **GitHub Releases & Local WGT:** Downloads `Moonlight.wgt` or `Moonlight-ForceGM.wgt` from `rtmonteiro/moonlight-tizen`, or lets you pick a local `.wgt` file.
+          - **On-Device Certificate & WGT Signing:** Signs in with your Samsung account, generates Author & Distributor certificates for your TV's DUID (cached for future updates), and signs the `.wgt` with SHA-512 XML-DSig.
+          - **TV Management:** Install / Update, Launch, and Uninstall directly over SDB (TCP `26101`).
+
+          ### Samsung TV Setup
+          1. On your Samsung TV, open **Apps** and press `1 2 3 4 5` on the remote.
+          2. Turn **Developer Mode** **ON** and set **Host PC IP** to your phone's Wi-Fi IP (shown at the top of the app).
+          3. Power off the TV completely (hold Power until the Samsung logo appears) and turn it back on.
+          4. Install the `.apk` on your Android phone, tap **Scan**, and tap **Install / Update**.
+
+          > **Note:** This APK is signed with the Android debug key for sideloading.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" \
+              --target "${{ github.sha }}" \
+              --title "Moonlight Tizen Android Installer v${VERSION}" \
+              --notes-file "$NOTES_FILE"
+          fi
